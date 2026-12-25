@@ -18,6 +18,7 @@ package at.jku.cps.travart.core.factory.impl;
 import java.util.Objects;
 
 import at.jku.cps.travart.core.factory.ICoreModelFactory;
+import at.jku.cps.travart.core.helpers.TraVarTUtils;
 import de.vill.model.Feature;
 import de.vill.model.FeatureModel;
 import de.vill.model.constraint.AndConstraint;
@@ -93,6 +94,6 @@ public final class CoreModelFactory implements ICoreModelFactory {
 
 	@Override
 	public LiteralConstraint createLiteralConstraint(final String id) {
-		return new LiteralConstraint(Objects.requireNonNull(id));
+		return TraVarTUtils.createLiteral(id);
 	}
 }

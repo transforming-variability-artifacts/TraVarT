@@ -197,8 +197,8 @@ public final class UVLVerifier {
 			return ff.implication(ff.or(literals), parentLiteral);
 		case GROUP_CARDINALITY:
 			return ff.and(ff.implication(ff.or(literals), parentLiteral),
-					ff.and(ff.cc(CType.GE, Integer.valueOf(g.getLowerBound()), literals),
-							ff.cc(CType.LE, Integer.valueOf(g.getUpperBound()), literals)));
+					ff.and(ff.cc(CType.GE, g.getCardinality().lower, literals),
+							ff.cc(CType.LE, g.getCardinality().upper, literals)));
 		default:
 			return ff.verum();
 		}

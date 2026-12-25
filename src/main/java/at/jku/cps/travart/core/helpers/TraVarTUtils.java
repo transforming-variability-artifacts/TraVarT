@@ -20,8 +20,6 @@ import static at.jku.cps.travart.core.transformation.DefaultModelTransformationP
 import static at.jku.cps.travart.core.transformation.DefaultModelTransformationProperties.HIDDEN_ATTRIBUTE;
 
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -37,15 +35,19 @@ import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
 import java.util.stream.Collectors;
 
+import org.logicng.formulas.And;
+import org.logicng.formulas.Equivalence;
 import org.logicng.formulas.FType;
 import org.logicng.formulas.Formula;
 import org.logicng.formulas.FormulaFactory;
+import org.logicng.formulas.Implication;
 import org.logicng.formulas.Literal;
+import org.logicng.formulas.Not;
 import org.logicng.formulas.Or;
+import org.logicng.formulas.PBConstraint;
 
 import at.jku.cps.travart.core.common.IConfigurable;
 import at.jku.cps.travart.core.transformation.DefaultModelTransformationProperties;
-import de.vill.main.UVLModelFactory;
 import de.vill.model.Attribute;
 import de.vill.model.Feature;
 import de.vill.model.FeatureModel;
@@ -53,15 +55,24 @@ import de.vill.model.Group;
 import de.vill.model.Group.GroupType;
 import de.vill.model.constraint.AndConstraint;
 import de.vill.model.constraint.Constraint;
+import de.vill.model.constraint.EqualEquationConstraint;
 import de.vill.model.constraint.EquivalenceConstraint;
+import de.vill.model.constraint.GreaterEqualsEquationConstraint;
+import de.vill.model.constraint.GreaterEquationConstraint;
 import de.vill.model.constraint.ImplicationConstraint;
 import de.vill.model.constraint.LiteralConstraint;
+import de.vill.model.constraint.LowerEqualsEquationConstraint;
+import de.vill.model.constraint.LowerEquationConstraint;
 import de.vill.model.constraint.NotConstraint;
 import de.vill.model.constraint.OrConstraint;
 import de.vill.model.constraint.ParenthesisConstraint;
+import de.vill.model.expression.AddExpression;
+import de.vill.model.expression.Expression;
+import de.vill.model.expression.LiteralExpression;
+import de.vill.model.expression.MulExpression;
+import de.vill.model.expression.NumberExpression;
 
 public final class TraVarTUtils {
-	private static final UVLModelFactory factory = new UVLModelFactory();
 	private static final FormulaFactory formulaFactory = new FormulaFactory();
 
 	private TraVarTUtils() {
@@ -248,7 +259,21 @@ public final class TraVarTUtils {
 	 */
 	public static void removeOwnConstraint(final FeatureModel fm,
 			final Constraint constraint) {
-		getOwnConstraints(fm).remove(Objects.requireNonNull(constraint));
+		final List<Constraint> constraints = getOwnConstraints(fm);
+		findConstraint(constraints, constraint)
+				.ifPresent(constraints::remove);
+	}
+
+	/**
+	 * Finds the first constraint that reads the same in UVL. Comparing with
+	 * equals is not enough, because a literal can refer to the feature object
+	 * (after parsing) or only to its name (after a transformation).
+	 */
+	private static Optional<Constraint> findConstraint(
+			final List<Constraint> constraints, final Constraint constraint) {
+		final String text = Objects.requireNonNull(constraint).toString();
+		return constraints.stream().filter(c -> c.toString().equals(text))
+				.findFirst();
 	}
 
 	/**
@@ -264,8 +289,8 @@ public final class TraVarTUtils {
 	 */
 	public static boolean hasOwnConstraint(final FeatureModel fm,
 			final Constraint constraint) {
-		return getOwnConstraints(fm)
-				.contains(Objects.requireNonNull(constraint));
+		return findConstraint(getOwnConstraints(fm), constraint)
+				.isPresent();
 	}
 
 	/**
@@ -391,8 +416,8 @@ public final class TraVarTUtils {
 	 */
 	public static boolean hasFeatureConstraint(final FeatureModel fm,
 			final Constraint constraint) {
-		return getFeatureConstraints(fm)
-				.contains(Objects.requireNonNull(constraint));
+		return findConstraint(getFeatureConstraints(fm), constraint)
+				.isPresent();
 	}
 
 	/**
@@ -456,8 +481,8 @@ public final class TraVarTUtils {
 	 */
 	public static boolean hasGlobalConstraint(final FeatureModel fm,
 			final Constraint constraint) {
-		return getGlobalConstraints(fm)
-				.contains(Objects.requireNonNull(constraint));
+		return findConstraint(getGlobalConstraints(fm), constraint)
+				.isPresent();
 	}
 
 	/**
@@ -489,14 +514,10 @@ public final class TraVarTUtils {
 						buildFormulaFromConstraint(ec.getRight(), factory));
 				break;
 			case AndConstraint ac :
-				term = factory.and(
-						buildFormulaFromConstraint(ac.getLeft(), factory),
-						buildFormulaFromConstraint(ac.getRight(), factory));
+				term = factory.and(buildFormulasFromParts(ac, factory));
 				break;
 			case OrConstraint oc :
-				term = factory.or(
-						buildFormulaFromConstraint(oc.getLeft(), factory),
-						buildFormulaFromConstraint(oc.getRight(), factory));
+				term = factory.or(buildFormulasFromParts(oc, factory));
 				break;
 			case NotConstraint nc :
 				term = factory.not(
@@ -507,10 +528,43 @@ public final class TraVarTUtils {
 				break;
 			default :
 				term = factory.literal(
-						((LiteralConstraint) constraint).getLiteral(), true);
+						getLiteralName((LiteralConstraint) constraint), true);
 				break;
 		}
 		return term;
+	}
+
+	/**
+	 * Translates all parts of a constraint. An and/or constraint can have more
+	 * than two parts, so its left and right part are not enough.
+	 */
+	private static List<Formula> buildFormulasFromParts(
+			final Constraint constraint, final FormulaFactory factory) {
+		return constraint.getConstraintSubParts().stream()
+				.map(part -> buildFormulaFromConstraint(part, factory))
+				.toList();
+	}
+
+	/**
+	 * Returns the name of the feature or attribute a literal refers to.
+	 *
+	 * @param literal
+	 *            the literal
+	 * @return the name without quotes
+	 */
+	public static String getLiteralName(final LiteralConstraint literal) {
+		return Objects.requireNonNull(literal).getReference().getIdentifier();
+	}
+
+	/**
+	 * Creates a literal that refers to a feature or attribute by name.
+	 *
+	 * @param name
+	 *            the name without quotes
+	 * @return the literal
+	 */
+	public static LiteralConstraint createLiteral(final String name) {
+		return new LiteralConstraint(new NamedReference(name));
 	}
 
 	/**
@@ -522,8 +576,61 @@ public final class TraVarTUtils {
 	 */
 	public static Constraint buildConstraintFromFormula(final Formula formula) {
 		Objects.requireNonNull(formula);
-		// replace negation sign for uvl parser to recognize it.
-		return factory.parseConstraint(formula.toString().replace("~", "!"));
+		return switch (formula) {
+			case Literal literal -> literal.phase()
+					? createLiteral(literal.name())
+					: new NotConstraint(createLiteral(literal.name()));
+			case Not not ->
+				new NotConstraint(buildConstraintFromFormula(not.operand()));
+			case And and -> new AndConstraint(buildConstraintParts(and));
+			case Or or -> new OrConstraint(buildConstraintParts(or));
+			case Implication implication -> new ImplicationConstraint(
+					buildConstraintFromFormula(implication.left()),
+					buildConstraintFromFormula(implication.right()));
+			case Equivalence equivalence -> new EquivalenceConstraint(
+					buildConstraintFromFormula(equivalence.left()),
+					buildConstraintFromFormula(equivalence.right()));
+			case PBConstraint sum -> buildConstraintFromSum(sum);
+			default -> throw new IllegalArgumentException(
+					"No UVL constraint for formula: " + formula);
+		};
+	}
+
+	/**
+	 * Translates a cardinality or pseudo-boolean constraint, e.g.,
+	 * {@code A + B <= 1}, to an UVL arithmetic constraint.
+	 */
+	private static Constraint buildConstraintFromSum(final PBConstraint sum) {
+		Expression left = null;
+		for (int i = 0; i < sum.operands().length; i++) {
+			final Literal literal = sum.operands()[i];
+			if (!literal.phase()) {
+				throw new IllegalArgumentException(
+						"No UVL constraint for a sum with negated literals: "
+								+ sum);
+			}
+			Expression part = new LiteralExpression(
+					new NamedReference(literal.name()));
+			final int coefficient = sum.coefficients()[i];
+			if (coefficient != 1) {
+				part = new MulExpression(new NumberExpression(coefficient),
+						part);
+			}
+			left = left == null ? part : new AddExpression(left, part);
+		}
+		final Expression right = new NumberExpression(sum.rhs());
+		return switch (sum.comparator()) {
+			case EQ -> new EqualEquationConstraint(left, right);
+			case LE -> new LowerEqualsEquationConstraint(left, right);
+			case LT -> new LowerEquationConstraint(left, right);
+			case GE -> new GreaterEqualsEquationConstraint(left, right);
+			case GT -> new GreaterEquationConstraint(left, right);
+		};
+	}
+
+	private static Constraint[] buildConstraintParts(final Formula formula) {
+		return formula.stream().map(TraVarTUtils::buildConstraintFromFormula)
+				.toArray(Constraint[]::new);
 	}
 
 	/**
@@ -712,7 +819,8 @@ public final class TraVarTUtils {
 			final boolean isAbstract) {
 		if (isAbstract) {
 			feature.getAttributes().put(ABSTRACT_ATTRIBUTE,
-					new Attribute<>(ABSTRACT_ATTRIBUTE, Boolean.TRUE));
+					new Attribute<>(ABSTRACT_ATTRIBUTE, Boolean.TRUE,
+							feature));
 		} else {
 			feature.getAttributes().remove(ABSTRACT_ATTRIBUTE);
 		}
@@ -774,7 +882,7 @@ public final class TraVarTUtils {
 						DefaultModelTransformationProperties.EXTENDED_FEATURE_MODEL,
 						new Attribute<>(
 								DefaultModelTransformationProperties.EXTENDED_FEATURE_MODEL,
-								Boolean.TRUE));
+								Boolean.TRUE, getRoot(fm)));
 			} else {
 				getRoot(fm).getAttributes().remove(
 						DefaultModelTransformationProperties.EXTENDED_FEATURE_MODEL);
@@ -807,7 +915,7 @@ public final class TraVarTUtils {
 			final boolean isHidden) {
 		if (isHidden) {
 			feature.getAttributes().put(HIDDEN_ATTRIBUTE,
-					new Attribute<>(HIDDEN_ATTRIBUTE, Boolean.TRUE));
+					new Attribute<>(HIDDEN_ATTRIBUTE, Boolean.TRUE, feature));
 		} else {
 			feature.getAttributes().remove(HIDDEN_ATTRIBUTE);
 		}
@@ -856,7 +964,7 @@ public final class TraVarTUtils {
 	public static <T> void addAttribute(final Feature feature, final String key,
 			final T value) {
 		Objects.requireNonNull(feature).getAttributes().put(key,
-				new Attribute<>(key, value));
+				new Attribute<>(key, value, feature));
 	}
 
 	/**
@@ -875,7 +983,7 @@ public final class TraVarTUtils {
 	public static <T> void addAttribute(final Feature feature, final String key,
 			final Collection<T> values) {
 		Objects.requireNonNull(feature).getAttributes().put(key,
-				new Attribute<>(key, values));
+				new Attribute<>(key, values, feature));
 	}
 
 	/**
@@ -1159,60 +1267,55 @@ public final class TraVarTUtils {
 	}
 
 	/**
-	 * if the given constraint can have a right sub-constraint, it returns
-	 * it.Otherwise null.
+	 * Returns the right part of a constraint. For and/or constraints this is
+	 * the last part.
 	 *
 	 * @param constraint
 	 *            the constraint from which to get the right part of
-	 * @return the right sub-constraint
-	 * @throws ReflectiveOperationException
+	 * @return the right part, or null if the constraint has no two sides
 	 */
-	public static Constraint getRightConstraint(final Constraint constraint)
-			throws ReflectiveOperationException {
-		Objects.requireNonNull(constraint);
-		final List<Method> methods = Arrays
-				.asList(constraint.getClass().getMethods());
-		final Optional<Method> getRightMethod = methods.stream()
-				.filter(m -> m.getName().equals("getRight")).findAny();
-		if (getRightMethod.isPresent()) {
-			try {
-				return (Constraint) getRightMethod.get().invoke(constraint);
-			} catch (final IllegalAccessException | IllegalArgumentException
-					| InvocationTargetException e) {
-				throw new ReflectiveOperationException(
-						"Passed constraint does not have a getRight-method.",
-						e);
-			}
-		}
-		return null;
+	public static Constraint getRightConstraint(final Constraint constraint) {
+		return switch (Objects.requireNonNull(constraint)) {
+			case ImplicationConstraint ic -> ic.getRight();
+			case EquivalenceConstraint ec -> ec.getRight();
+			case AndConstraint ac when hasTwoSides(ac) -> ac.getRight();
+			case OrConstraint oc when hasTwoSides(oc) -> oc.getRight();
+			default -> null;
+		};
 	}
 
 	/**
-	 * if the given constraint can have a left sub-constraint, it returns it.
-	 * Otherwise null.
+	 * Returns the left part of a constraint. For and/or constraints this is
+	 * everything except the last part, so the left part of
+	 * <code>A | B | C</code> is <code>A | B</code>.
 	 *
 	 * @param constraint
 	 *            the constraint from which to get the left part of
-	 * @return the left sub-constraint
-	 * @throws ReflectiveOperationException
+	 * @return the left part, or null if the constraint has no two sides
 	 */
-	public static Constraint getLeftConstraint(final Constraint constraint)
-			throws ReflectiveOperationException {
-		Objects.requireNonNull(constraint);
-		final List<Method> methods = Arrays
-				.asList(constraint.getClass().getMethods());
-		final Optional<Method> getLeftMethod = methods.stream()
-				.filter(m -> m.getName().equals("getLeft")).findAny();
-		if (getLeftMethod.isPresent()) {
-			try {
-				return (Constraint) getLeftMethod.get().invoke(constraint);
-			} catch (final IllegalAccessException | IllegalArgumentException
-					| InvocationTargetException e) {
-				throw new ReflectiveOperationException(
-						"Passed constraint does not have a getLeft-method.", e);
+	public static Constraint getLeftConstraint(final Constraint constraint) {
+		return switch (Objects.requireNonNull(constraint)) {
+			case ImplicationConstraint ic -> ic.getLeft();
+			case EquivalenceConstraint ec -> ec.getLeft();
+			case AndConstraint ac when hasTwoSides(ac) -> {
+				final Constraint[] parts = allButLastPart(ac);
+				yield parts.length == 1 ? parts[0] : new AndConstraint(parts);
 			}
-		}
-		return null;
+			case OrConstraint oc when hasTwoSides(oc) -> {
+				final Constraint[] parts = allButLastPart(oc);
+				yield parts.length == 1 ? parts[0] : new OrConstraint(parts);
+			}
+			default -> null;
+		};
+	}
+
+	private static boolean hasTwoSides(final Constraint constraint) {
+		return constraint.getConstraintSubParts().size() >= 2;
+	}
+
+	private static Constraint[] allButLastPart(final Constraint constraint) {
+		final List<Constraint> parts = constraint.getConstraintSubParts();
+		return parts.subList(0, parts.size() - 1).toArray(Constraint[]::new);
 	}
 
 	/**
@@ -1252,13 +1355,15 @@ public final class TraVarTUtils {
 			// artificial root - abstract and hidden
 			final Feature artificialRoot = new Feature(rootName);
 			artificialRoot.getAttributes().put(ABSTRACT_ATTRIBUTE,
-					new Attribute<>(ABSTRACT_ATTRIBUTE, true));
+					new Attribute<>(ABSTRACT_ATTRIBUTE, true,
+							artificialRoot));
 			artificialRoot.getAttributes().put("hidden",
-					new Attribute<>("hidden", true));
+					new Attribute<>("hidden", true, artificialRoot));
 			// add property to identify the virtual root
 			artificialRoot.getAttributes().put("ARTIFICIAL_MODEL_NAME",
 					new Attribute<>("ARTIFICIAL_MODEL_NAME",
-							DefaultModelTransformationProperties.ARTIFICIAL_MODEL_NAME));
+							DefaultModelTransformationProperties.ARTIFICIAL_MODEL_NAME,
+							artificialRoot));
 			final Group mandatoryGroup = new Group(GroupType.MANDATORY);
 			mandatoryGroup.getFeatures().addAll(roots);
 			artificialRoot.addChildren(mandatoryGroup);
@@ -1301,8 +1406,9 @@ public final class TraVarTUtils {
 	public static boolean isSingleFeatureExcludes(final Constraint constraint) {
 		Objects.requireNonNull(constraint);
 		if (constraint instanceof OrConstraint oc) {
-			return isNegativeLiteral(oc.getLeft())
-					&& isNegativeLiteral(oc.getRight());
+			final List<Constraint> parts = oc.getConstraintSubParts();
+			return parts.size() == 2
+					&& parts.stream().allMatch(TraVarTUtils::isNegativeLiteral);
 		}
 		if (constraint instanceof ImplicationConstraint ic) {
 			return isPositiveLiteral(ic.getLeft())

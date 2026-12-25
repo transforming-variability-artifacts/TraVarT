@@ -68,8 +68,7 @@ public class DefaultCoreModelOptimizer implements IModelOptimizer<FeatureModel> 
 		}
 	}
 
-	private static void fixFalseOptionalFeaturesByConstraints(final FeatureModel fm)
-			throws ReflectiveOperationException {
+	private static void fixFalseOptionalFeaturesByConstraints(final FeatureModel fm) {
 		final List<de.vill.model.constraint.Constraint> toDelete = new ArrayList<>();
 		for (final de.vill.model.constraint.Constraint constr : TraVarTUtils.getOwnConstraints(fm)) {
 			final de.vill.model.constraint.Constraint cnf = TraVarTUtils.buildConstraintFromFormula(
@@ -81,8 +80,8 @@ public class DefaultCoreModelOptimizer implements IModelOptimizer<FeatureModel> 
 				if (left != null && right != null && TraVarTUtils.isNegativeLiteral(left)
 						&& TraVarTUtils.isLiteral(right)) {
 					final Feature leftFeature = TraVarTUtils.getFeature(fm,
-							((LiteralConstraint) left.getConstraintSubParts().get(0)).getLiteral());
-					final Feature rightFeature = TraVarTUtils.getFeature(fm, ((LiteralConstraint) right).getLiteral());
+							TraVarTUtils.getLiteralName((LiteralConstraint) left.getConstraintSubParts().get(0)));
+					final Feature rightFeature = TraVarTUtils.getFeature(fm, TraVarTUtils.getLiteralName((LiteralConstraint) right));
 
 					if (TraVarTUtils.isInGroup(rightFeature, Group.GroupType.MANDATORY)) {
 						toDelete.add(constr);
@@ -176,24 +175,14 @@ public class DefaultCoreModelOptimizer implements IModelOptimizer<FeatureModel> 
 		// find alternative groups
 		transformConstraintsToAlternativeGroup(fm, TraVarTUtils.getRoot(fm));
 		// find mandatory features within requires constraints
-		try {
-			fixFalseOptionalFeaturesByConstraints(fm);
-		} catch (final ReflectiveOperationException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
-		}
-		try {
-			// remove unnecessary requires constraints
-			removeUnnecessaryRequiresConstraints(fm);
-		} catch (final ReflectiveOperationException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
-		}
+		fixFalseOptionalFeaturesByConstraints(fm);
+		// remove unnecessary requires constraints
+		removeUnnecessaryRequiresConstraints(fm);
 		// find duplicated Constraints and remove one of them
 		fixDuplicatedConstraints(fm);
 	}
 
-	private void removeUnnecessaryRequiresConstraints(final FeatureModel fm) throws ReflectiveOperationException {
+	private void removeUnnecessaryRequiresConstraints(final FeatureModel fm) {
 		final Iterator<de.vill.model.constraint.Constraint> iterator = TraVarTUtils.getOwnConstraints(fm).iterator();
 		while (iterator.hasNext()) {
 			final de.vill.model.constraint.Constraint constr = iterator.next();
@@ -202,7 +191,7 @@ public class DefaultCoreModelOptimizer implements IModelOptimizer<FeatureModel> 
 						TraVarTUtils.buildFormulaFromConstraint(constr, new FormulaFactory()).cnf());
 				final de.vill.model.constraint.Constraint right = TraVarTUtils.getRightConstraint(cnf);
 				if (right != null && TraVarTUtils.isLiteral(right)) {
-					final Feature rightFeature = TraVarTUtils.getFeature(fm, ((LiteralConstraint) right).getLiteral());
+					final Feature rightFeature = TraVarTUtils.getFeature(fm, TraVarTUtils.getLiteralName((LiteralConstraint) right));
 					if (TraVarTUtils.isInGroup(rightFeature, Group.GroupType.MANDATORY)) {
 						iterator.remove();
 					}
