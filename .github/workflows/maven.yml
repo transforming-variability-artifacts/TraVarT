@@ -1,19 +1,18 @@
-# This workflow will build a Java project with Maven, and cache/restore any dependencies to improve the workflow execution time
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-java-with-maven
-
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
+# Builds and checks TraVarT on every pull request and on every push to main.
+# The FeatureIDE library comes from lib/, which pom.xml declares as a Maven repository.
 
 name: Java CI with Maven
 
 on:
   workflow_dispatch:
   push:
-    branches: [ "main","updated-parser-dependency" ]
+    branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -28,18 +27,20 @@ jobs:
         java-version: '21'
         distribution: 'temurin'
         cache: maven
-    - name: Build with Maven
-      run: mvn install:install-file -Dfile="de.ovgu.featureide.lib.fm-v3.10.0.jar" -DgroupId="de.ovgu.featureide" -DartifactId="lib.fm" -Dversion="3.10.0" -Dpackaging="jar" |
-        mvn -B package --file pom.xml
+    - name: Build and verify with Maven
+      run: mvn -B verify
 
-    # Optional: Uploads the full dependency graph to GitHub to improve the quality of Dependabot alerts this repository can receive
-    - name: Update dependency graph
-      uses: advanced-security/maven-dependency-submission-action@a64327a7329c9939cf675e458452febe1894a70c
     - name: Assemble artifacts
       run: |
         mkdir artifacts
-        cp target/*.jar artifacts/ -R
+        cp target/*.jar artifacts/
     - uses: actions/upload-artifact@v7
       with:
          name: Jars
          path: artifacts
+
+    # Uploads the full dependency graph to GitHub to improve the quality of Dependabot alerts.
+    # Only on main, because it needs write access, which pull requests from Dependabot and forks do not have.
+    - name: Update dependency graph
+      if: github.event_name != 'pull_request'
+      uses: advanced-security/maven-dependency-submission-action@a64327a7329c9939cf675e458452febe1894a70c
