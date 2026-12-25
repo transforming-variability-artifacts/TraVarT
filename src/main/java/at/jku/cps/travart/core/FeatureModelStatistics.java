@@ -15,6 +15,8 @@
  *******************************************************************************/
 package at.jku.cps.travart.core;
 
+import java.util.Collection;
+
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.Logger;
 
@@ -31,12 +33,14 @@ public final class FeatureModelStatistics implements IStatistics<FeatureModel> {
 		return TraVarTUtils.getFeatureMapFromRoot(fm.getRootFeature()).size();
 	}
 
+	/**
+	 * Counts every constraint once, no matter how many features it contains.
+	 * This includes the constraints of features and of imported models.
+	 */
 	@Override
 	public int getConstraintsCount(final FeatureModel fm) {
-		return TraVarTUtils.getFeatureConstraints(fm).size()
-				+ TraVarTUtils.getGlobalConstraints(fm).size()
-				+ TraVarTUtils.getLiteralConstraints(fm).size()
-				+ TraVarTUtils.getOwnConstraints(fm).size();
+		// The global constraints already contain the own and feature constraints
+		return TraVarTUtils.getGlobalConstraints(fm).size();
 	}
 
 	@Override
@@ -58,18 +62,26 @@ public final class FeatureModelStatistics implements IStatistics<FeatureModel> {
 				computeFMHeight(TraVarTUtils.getRoot(fm)));
 	}
 
+	/**
+	 * Collects the features from the root. The feature map of the model is not
+	 * complete if the model was not read from a file.
+	 */
+	private static Collection<Feature> getFeatures(final FeatureModel fm) {
+		return TraVarTUtils.getFeatureMapFromRoot(fm.getRootFeature()).values();
+	}
+
 	private static int countAbstractFeatures(final FeatureModel fm) {
-		return (int) TraVarTUtils.getFeatures(fm).stream()
+		return (int) getFeatures(fm).stream()
 				.filter(TraVarTUtils::isAbstract).count();
 	}
 
 	private static int countMandatoryFeatures(final FeatureModel fm) {
-		return (int) TraVarTUtils.getFeatures(fm).stream()
+		return (int) getFeatures(fm).stream()
 				.filter(TraVarTUtils::isMandatory).count();
 	}
 
 	private static int countOptionalFeatures(final FeatureModel fm) {
-		return (int) TraVarTUtils.getFeatures(fm).stream().filter(
+		return (int) getFeatures(fm).stream().filter(
 				f -> TraVarTUtils.checkGroupType(f, Group.GroupType.OPTIONAL))
 				.count();
 	}
@@ -85,7 +97,7 @@ public final class FeatureModelStatistics implements IStatistics<FeatureModel> {
 	private static int countGroupType(final FeatureModel fm,
 			final Group.GroupType grouptype) {
 		int count = 0;
-		for (Feature feature : TraVarTUtils.getFeatures(fm)) {
+		for (Feature feature : getFeatures(fm)) {
 			count += TraVarTUtils.countGroup(feature, grouptype);
 		}
 		return count;
