@@ -46,3 +46,10 @@ hs_err_pid*
 .classpath
 /target/
 /bin/
+
+### macOS ###
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+__MACOSX/
