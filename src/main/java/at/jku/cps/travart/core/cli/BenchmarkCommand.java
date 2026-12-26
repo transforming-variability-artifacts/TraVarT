@@ -1,9 +1,9 @@
 package at.jku.cps.travart.core.cli;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.ServiceLoader;
 import java.util.concurrent.Callable;
-import java.util.stream.Collectors;
 
 import at.jku.cps.travart.core.benchmarking.IBenchmark;
 import picocli.CommandLine.Command;
@@ -13,10 +13,10 @@ public class BenchmarkCommand implements Callable<Integer> {
 
 	@Override
 	public Integer call() throws Exception {
-		ServiceLoader<IBenchmark> allBenchmarks = ServiceLoader
-				.load(IBenchmark.class);
-		List<String> benchmarkNames = allBenchmarks.stream()
-				.map(e -> e.get().getId()).collect(Collectors.toList());
+		List<String> benchmarkNames = new ArrayList<>();
+		for (IBenchmark<?> benchmark : ServiceLoader.load(IBenchmark.class)) {
+			benchmarkNames.add(benchmark.getId());
+		}
 		System.out.println(
 				"Benchmarks reported by ServiceLoader: " + benchmarkNames);
 		return 0;

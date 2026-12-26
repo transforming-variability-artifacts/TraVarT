@@ -49,13 +49,13 @@ public class PluginCommand implements Callable<Integer> {
 	private static String toPluginNameString() {
 		StringBuilder builder = new StringBuilder();
 		builder.append("\n");
-		for (IPlugin plugin : TraVarTPluginManager.getAvailablePlugins().values()) {
+		for (IPlugin<?> plugin : TraVarTPluginManager.getAvailablePlugins().values()) {
 			builder.append("- ").append(toPluginString(plugin)).append("\n");
 		}
 		return builder.toString();
 	}
 
-	private static String toPluginString(final IPlugin plugin) {
+	private static String toPluginString(final IPlugin<?> plugin) {
 		StringBuilder builder = new StringBuilder();
 		builder.append(plugin.getId());
 		builder.append(", version ").append(plugin.getVersion());

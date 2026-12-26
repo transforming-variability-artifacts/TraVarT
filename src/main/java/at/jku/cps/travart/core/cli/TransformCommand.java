@@ -13,8 +13,6 @@
  *******************************************************************************/
 package at.jku.cps.travart.core.cli;
 
-import static org.mockito.Mockito.mock;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -22,7 +20,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -49,18 +46,14 @@ import com.google.common.eventbus.EventBus;
 import at.jku.cps.travart.core.benchmarking.BenchmarkResultsWriter;
 import at.jku.cps.travart.core.benchmarking.IBenchmark;
 import at.jku.cps.travart.core.common.IDeserializer;
-import at.jku.cps.travart.core.common.IModelTransformer;
 import at.jku.cps.travart.core.common.IModelTransformer.STRATEGY;
 import at.jku.cps.travart.core.common.IPlugin;
-import at.jku.cps.travart.core.common.ISerializer;
 import at.jku.cps.travart.core.exception.NotSupportedVariabilityTypeException;
 import at.jku.cps.travart.core.exception.TransformationException;
 import at.jku.cps.travart.core.helpers.TraVarTPluginManager;
 import at.jku.cps.travart.core.io.TraVarTFileUtils;
 import at.jku.cps.travart.core.io.UVLDeserializer;
-import at.jku.cps.travart.core.io.UVLSerializer;
 import at.jku.cps.travart.core.transformation.AbstractBenchmarkingTransformer;
-import de.vill.model.FeatureModel;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
@@ -69,7 +62,6 @@ import picocli.CommandLine.Parameters;
  * `transform` command for transforming variability artifacts. Invokes plugins,
  * sets up benchmarking, etc. Child command of {@link TraVarTCommand}.
  */
-@SuppressWarnings("rawtypes")
 @Command(name = "transform", version = "0.0.1", description = "Transforms the given variability artifacts into another type.")
 public class TransformCommand implements Callable<Integer> {
 
@@ -141,12 +133,17 @@ public class TransformCommand implements Callable<Integer> {
 			"--timeout"}, defaultValue = "5", description = "Timeout in seconds for (de-)serializing models. Defaults to 5 seconds.")
 	private long timeout;
 
-	private IDeserializer deserializer;
-	private ISerializer serializer;
-	private final Deque<IModelTransformer> transformers = new ArrayDeque<>();
-	private BenchmarkResultsWriter rw;
+	/** Reads a file in the source language. */
+	@FunctionalInterface
+	private interface SourceReader {
+		TransformationModel read(Path file) throws IOException, NotSupportedVariabilityTypeException;
+	}
 
-	private boolean startUVL = false;
+	private IDeserializer<?> deserializer;
+	private SourceReader sourceReader;
+	// Every language transforms one step, from UVL or to UVL
+	private final Deque<TransformationModel.Language<?>> steps = new ArrayDeque<>();
+	private BenchmarkResultsWriter rw;
 
 	@Override
 	public Integer call() throws Exception {
@@ -225,12 +222,13 @@ public class TransformCommand implements Callable<Integer> {
 	}
 
 	private int initializeTransformationsInner(
-			Supplier<IPlugin> targetTypePluginSupplier,
-			Supplier<IPlugin> sourceTypePluginSupplier) {
+			Supplier<IPlugin<?>> targetTypePluginSupplier,
+			Supplier<IPlugin<?>> sourceTypePluginSupplier) {
 		if (CORE_MODEL_UVL.equalsIgnoreCase(sourceType)) {
 			LOGGER.debug("Detected source type UVL...");
-			deserializer = new UVLDeserializer();
-			startUVL = true;
+			UVLDeserializer uvlDeserializer = new UVLDeserializer();
+			deserializer = uvlDeserializer;
+			sourceReader = file -> new TransformationModel.UvlModel(uvlDeserializer.deserializeFromFile(file));
 		} else {
 			var sourceTypePlugin = sourceTypePluginSupplier.get();
 			if (sourceTypePlugin == null) {
@@ -239,13 +237,14 @@ public class TransformCommand implements Callable<Integer> {
 			}
 			LOGGER.debug("Detected source type %s...",
 					sourceTypePlugin.getName());
-			deserializer = sourceTypePlugin.getDeserializer();
-			transformers.add(sourceTypePlugin.getTransformer());
+			TransformationModel.Language<?> language = TransformationModel.Language.of(sourceTypePlugin);
+			deserializer = language.deserializer();
+			sourceReader = language::read;
+			steps.add(language);
 		}
 
 		if (CORE_MODEL_UVL.equalsIgnoreCase(targetType)) {
 			LOGGER.debug("Detected target type UVL...");
-			serializer = new UVLSerializer();
 		} else {
 			var targetTypePlugin = targetTypePluginSupplier.get();
 			if (targetTypePlugin == null) {
@@ -254,28 +253,26 @@ public class TransformCommand implements Callable<Integer> {
 			}
 			LOGGER.debug("Detected target type %s...",
 					targetTypePlugin.getName());
-			serializer = targetTypePlugin.getSerializer();
-			transformers.add(targetTypePlugin.getTransformer());
+			steps.add(TransformationModel.Language.of(targetTypePlugin));
 		}
 
 		if (inPlaceRoundtrip || reverseTransformation) {
 			// Add return trip to queue
-			transformers.addAll(transformers.reversed());
+			steps.addAll(steps.reversed());
 		}
 
 		if (skipSerialization) {
-			serializer = mock(ISerializer.class);
-			LOGGER.info("Using mock serializer, won't write target model!");
+			LOGGER.info("Won't write target model!");
 		}
 
-		LOGGER.info("Scheduled transformation order: %s", transformers);
+		LOGGER.info("Scheduled transformation order: %s", steps);
 
 		return 0;
 	}
 
-	private static IPlugin findPlugin(final String type, boolean benchmarking) {
+	private static IPlugin<?> findPlugin(final String type, boolean benchmarking) {
 		LOGGER.debug("Try to find plugin for type %s...", type);
-		Optional<IPlugin> plugin;
+		Optional<IPlugin<?>> plugin;
 		if (!benchmarking) {
 			LOGGER.debug(
 					"Non-benchmarking mode: Looking for IPlugin extensions...");
@@ -299,8 +296,8 @@ public class TransformCommand implements Callable<Integer> {
 	}
 
 	// Utility method for deduplicating if-block in findPlugin
-	private static Optional<IPlugin> matchPluginName(final String name,
-			Supplier<Map<String, IPlugin>> supplier) {
+	private static Optional<IPlugin<?>> matchPluginName(final String name,
+			Supplier<Map<String, IPlugin<?>>> supplier) {
 		return supplier.get().values().stream()
 				.filter(v -> v.getName().equalsIgnoreCase(name)).findFirst();
 	}
@@ -317,8 +314,7 @@ public class TransformCommand implements Callable<Integer> {
 		int counter = 0;
 		LOGGER.debug(String.format("Collect files of type %s...",
 				toStringList(deserializer.fileExtensions())));
-		for (Object elem : deserializer.fileExtensions()) {
-			String extension = (String) elem;
+		for (String extension : deserializer.fileExtensions()) {
 			Set<Path> filesFound = TraVarTFileUtils.getPathSet(sourcePath,
 					extension);
 			files.addAll(filesFound);
@@ -355,7 +351,7 @@ public class TransformCommand implements Callable<Integer> {
 		LOGGER.debug(String.format("Start transforming file %s...",
 				file.getFileName()));
 		EventBus bus = null; // Initialize only if benchmarking is required
-		List<IBenchmark> activated = new ArrayList<IBenchmark>();
+		List<IBenchmark<?>> activated = new ArrayList<>();
 
 		if (Objects.nonNull(benchmarks) && benchmarks.size() != 0) {
 			LOGGER.debug(
@@ -363,11 +359,10 @@ public class TransformCommand implements Callable<Integer> {
 					benchmarks);
 			// Need to match and activate benchmarks
 			bus = new EventBus();
-			ServiceLoader<IBenchmark> allBenchmarks = ServiceLoader
-					.load(IBenchmark.class);
+			var allBenchmarks = ServiceLoader.load(IBenchmark.class);
 			LOGGER.debug("Number of known benchmarks: "
 					+ allBenchmarks.stream().count());
-			for (IBenchmark benchmark : allBenchmarks) {
+			for (IBenchmark<?> benchmark : allBenchmarks) {
 				LOGGER.debug("Checking if " + benchmark.getId()
 						+ " should be activated...");
 				if (benchmarks.contains(benchmark.getId())) {
@@ -377,8 +372,7 @@ public class TransformCommand implements Callable<Integer> {
 												// transforming
 				}
 			}
-			Collections.<IBenchmark>sort(activated, (IBenchmark b1,
-					IBenchmark b2) -> b1.getId().compareTo(b2.getId()));
+			activated.sort(Comparator.comparing(IBenchmark::getId));
 			// If ResultsWriter is unset, initialize it
 			if (Objects.isNull(rw) && Objects.nonNull(benchmarkResultsFile)) {
 				rw = new BenchmarkResultsWriter(activated,
@@ -407,10 +401,8 @@ public class TransformCommand implements Callable<Integer> {
 		}
 
 		Thread timeoutRunner = null;
-		Object model;
-		FutureTask<Object> maybeModel = new FutureTask<>(() -> {
-			return deserializer.deserializeFromFile(file);
-		});
+		TransformationModel model;
+		FutureTask<TransformationModel> maybeModel = new FutureTask<>(() -> sourceReader.read(file));
 
 		long deserializationTime;
 
@@ -457,28 +449,27 @@ public class TransformCommand implements Callable<Integer> {
 					}
 					result = TransformationResult.TIMEOUT_DESERIALIZATION;
 				}
-				insertBenchmarkDud(file.getFileName(), benchmarks.size(),
-						result);
+				insertBenchmarkDud(file.getFileName(), result);
 				return result == TransformationResult.TIMEOUT_DESERIALIZATION
 						? -999
 						: -1;
 			}
 		}
 
-		boolean fromUVL = startUVL;
-		var transformationIterator = transformers.iterator();
+		var transformationIterator = steps.iterator();
 		var transformationIndex = 0;
-		LOGGER.info("Currently scheduled: " + transformers.size()
+		LOGGER.info("Currently scheduled: " + steps.size()
 				+ " transformation step(s)");
 		while (transformationIterator.hasNext()) {
 			transformationIndex++;
-			var transformer = transformationIterator.next();
+			var language = transformationIterator.next();
+			var transformer = language.transformer();
 			LOGGER.info("Is current step intermediate? "
 					+ transformationIterator.hasNext());
 			if (!Objects.isNull(benchmarks)) {
-				AbstractBenchmarkingTransformer benchmarkingTransformer = (AbstractBenchmarkingTransformer) transformer;
+				AbstractBenchmarkingTransformer<?> benchmarkingTransformer = (AbstractBenchmarkingTransformer<?>) transformer;
 				if (!reverseTransformation
-						|| transformationIndex >= transformers.size()) {
+						|| transformationIndex >= steps.size()) {
 					LOGGER.info(
 							"This step transformation will be benchmarked!");
 					benchmarkingTransformer.setBus(bus);
@@ -489,30 +480,14 @@ public class TransformCommand implements Callable<Integer> {
 							"This step transformation won't be benchmarked, non-reverse transformation with --reverse-transformation set!");
 				}
 			}
-			FutureTask<Object> prospectiveModel = null;
+			FutureTask<TransformationModel> prospectiveModel = null;
 			final var intermediateModel = model;
 			try {
 				LOGGER.info("Will invoke transformer " + transformer.getClass()
 						+ " with STRATEGY = " + strategy);
-				if (fromUVL) {
-					// Reuse executor
-					prospectiveModel = new FutureTask<>(() -> {
-						return transformer.transform(
-								(FeatureModel) intermediateModel,
-								file.getFileName().toString(), strategy,
-								transformationIterator.hasNext());
-					});
-				} else {
-					prospectiveModel = new FutureTask<>(() -> {
-						return transformer.transform(intermediateModel,
-								file.getFileName().toString(), strategy,
-								transformationIterator.hasNext());
-					});
-				}
-				fromUVL = !fromUVL;
-				// If last transformation was from UVL to target type,
-				// next one has to be from target type to UVL
-				// Toggle after every transformation (pivot model principle)
+				// UVL is the pivot model: every step is either from UVL or to UVL
+				prospectiveModel = new FutureTask<>(() -> intermediateModel.transform(language,
+						file.getFileName().toString(), strategy, transformationIterator.hasNext()));
 				timeoutRunner = new Thread(prospectiveModel,
 						"timeout-runner_transformation");
 				timeoutRunner.setDaemon(true);
@@ -555,8 +530,7 @@ public class TransformCommand implements Callable<Integer> {
 						}
 						result = TransformationResult.TIMEOUT_TRANSFORMATION;
 					}
-					insertBenchmarkDud(file.getFileName(), benchmarks.size(),
-							result);
+					insertBenchmarkDud(file.getFileName(), result);
 					return result == TransformationResult.TIMEOUT_TRANSFORMATION
 							? -999
 							: -1;
@@ -568,7 +542,7 @@ public class TransformCommand implements Callable<Integer> {
 		final var modelToBeSerialized = model;
 
 		Path newPath = targetPath
-				.resolve(file.getFileName() + serializer.getFileExtension());
+				.resolve(file.getFileName() + modelToBeSerialized.fileExtension());
 
 		LOGGER.debug(String.format("Write transformed file to %s...",
 				newPath.toAbsolutePath()));
@@ -576,9 +550,8 @@ public class TransformCommand implements Callable<Integer> {
 				"Transformation might abort if serializer fails in strict mode!");
 
 		// Reuse deserializer's executor
-		FutureTask<Object> serializedPath = new FutureTask<>(() -> {
-			return serializer.serializeToFile(modelToBeSerialized, newPath);
-		});
+		FutureTask<Path> serializedPath = new FutureTask<>(
+				() -> skipSerialization ? null : modelToBeSerialized.write(newPath));
 
 		try {
 			timeoutRunner = new Thread(serializedPath,
@@ -623,15 +596,14 @@ public class TransformCommand implements Callable<Integer> {
 					}
 					result = TransformationResult.TIMEOUT_DESERIALIZATION;
 				}
-				insertBenchmarkDud(file.getFileName(), benchmarks.size(),
-						result);
+				insertBenchmarkDud(file.getFileName(), result);
 				return result == TransformationResult.TIMEOUT_DESERIALIZATION
 						? -999
 						: -1;
 			}
 		}
 
-		for (IBenchmark benchmark : activated) {
+		for (IBenchmark<?> benchmark : activated) {
 			System.out.println("Benchmark " + benchmark.getId() + " reports: "
 					+ benchmark.getResults().toString());
 		}
@@ -643,11 +615,11 @@ public class TransformCommand implements Callable<Integer> {
 			record.put("targetType", targetType);
 			record.put("result", result);
 			record.put("deserializationTime", deserializationTime);
-			for (IBenchmark bench : activated) {
+			for (IBenchmark<?> bench : activated) {
 				for (int i = 0; i < bench.getResultsHeader().size(); i++) {
 					LOGGER.debug("Now writing benchmark result for "
 							+ bench.getId());
-					record.put((String) bench.getResultsHeader().get(i),
+					record.put(bench.getResultsHeader().get(i),
 							bench.getResults().get(i));
 				}
 			}
@@ -660,8 +632,8 @@ public class TransformCommand implements Callable<Integer> {
 	// FIXME Do not duplicate code already used for normal writeback
 	// See code above for more details
 	// Insert dud to writeback csv file if -wb set
-	private void insertBenchmarkDud(Path fileName, int nBlanks,
-			TransformationResult result) throws IOException {
+	private void insertBenchmarkDud(Path fileName, TransformationResult result)
+			throws IOException {
 		if (Objects.nonNull(rw)) {
 			LOGGER.debug(String.format(
 					"Writing dud (= blank CSV entry) for %s...", fileName));

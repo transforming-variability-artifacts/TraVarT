@@ -47,7 +47,7 @@ public class BenchmarkResultsWriter {
 		return resultsFile;
 	}
 
-	public BenchmarkResultsWriter(List<IBenchmark> benchmarks, Path targetFile)
+	public BenchmarkResultsWriter(List<IBenchmark<?>> benchmarks, Path targetFile)
 			throws IOException {
 		resultsFile = targetFile;
 		boolean exists = targetFile.toFile().exists();
@@ -55,8 +55,8 @@ public class BenchmarkResultsWriter {
 			LOGGER.debug(
 					"Benchmark writeback file already exists, the transformer will skip already benchmarked files.");
 		}
-		String[] benchmarkColumns = (String[]) benchmarks.stream()
-				.<String>flatMap(e -> e.getResultsHeader().stream())
+		String[] benchmarkColumns = benchmarks.stream()
+				.flatMap(e -> e.getResultsHeader().stream())
 				.toArray(String[]::new);
 		var benchmarkResultsFormatBuilder = CSVFormat.DEFAULT.builder()
 				.setHeader(ObjectArrays.concat(defaultHeaders, benchmarkColumns,

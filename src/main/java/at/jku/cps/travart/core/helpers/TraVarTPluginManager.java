@@ -21,7 +21,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -45,7 +44,7 @@ import at.jku.cps.travart.core.common.IPlugin;
  * @author Kevin Feichtinger
  */
 public final class TraVarTPluginManager {
-	private static final Map<String, IPlugin> availablePlugins = new HashMap<>();
+	private static final Map<String, IPlugin<?>> availablePlugins = new HashMap<>();
 	
 	private static final Logger LOGGER = LogManager.getLogger(TraVarTPluginManager.class);
 
@@ -85,26 +84,29 @@ public final class TraVarTPluginManager {
 	 */
 	public static void findAvailablePlugins() {
 		// Retrieve extensions for IPlugin extension point
-		final List<IPlugin> plugins = plugman.getExtensions(IPlugin.class);
-		for (final IPlugin plugin : plugins) {
+		for (final IPlugin<?> plugin : plugman.getExtensions(IPlugin.class)) {
 			availablePlugins.put(plugin.getId(), plugin);
 		}
 	}
 	
-	@SuppressWarnings("rawtypes")
-	public static Map<String, IPlugin> getBenchmarkingPlugins() {
+	public static Map<String, IPlugin<?>> getBenchmarkingPlugins() {
 		// Avoid using instanceof, filter already found plugins
-		final List<IBenchmarkingPlugin> benchmarkingPlugins = plugman.getExtensions(IBenchmarkingPlugin.class);
+		final var benchmarkingPlugins = plugman.getExtensions(IBenchmarkingPlugin.class);
 		LOGGER.debug("PF4J reports: " + benchmarkingPlugins.size() + " extensions of IBenchmarkingPlugin found");
 		LOGGER.debug("TraVarTPluginManager has already registered following plugins: " + availablePlugins);
-		final Map<String, IPlugin> toReturn = benchmarkingPlugins.stream().collect(Collectors.toMap(IPlugin::getName, Function.identity()));
+		final Map<String, IPlugin<?>> toReturn = new HashMap<>();
+		for (final IBenchmarkingPlugin<?> plugin : benchmarkingPlugins) {
+			if (toReturn.put(plugin.getName(), plugin) != null) {
+				throw new IllegalStateException("Two benchmarking plugins have the name " + plugin.getName());
+			}
+		}
 		return Collections.unmodifiableMap(toReturn);
 	}
 
 	/**
 	 * A static function to get the available plugins in the system.
 	 */
-	public static Map<String, IPlugin> getAvailablePlugins() {
+	public static Map<String, IPlugin<?>> getAvailablePlugins() {
 		return Collections.unmodifiableMap(availablePlugins);
 	}
 

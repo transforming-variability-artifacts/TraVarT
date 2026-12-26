@@ -11,15 +11,14 @@ import java.util.concurrent.Callable;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import at.jku.cps.travart.core.basic.UVL;
 import at.jku.cps.travart.core.common.IDeserializer;
 import at.jku.cps.travart.core.common.IModelTransformer;
+import at.jku.cps.travart.core.common.IModelTransformer.STRATEGY;
 import at.jku.cps.travart.core.common.ISerializer;
 import at.jku.cps.travart.core.exception.NotSupportedVariabilityTypeException;
 import at.jku.cps.travart.core.exception.TransformationException;
 import at.jku.cps.travart.core.io.TraVarTFileUtils;
-import de.vill.model.FeatureModel;
-import picocli.CommandLine;
+import at.jku.cps.travart.core.io.UVLDeserializer;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
@@ -30,11 +29,8 @@ import picocli.CommandLine.Parameters;
 		+ "When run over a plugin, target type is limited to the transformer provided by the plugin; "
 		+ "i.e., from/to UVL from/to the format supported by the plugin.")
 public class BootstrappedTransformCommand implements Callable<Integer> {
-	private static final Logger LOGGER = LogManager.getLogger(TransformCommand.class);
+	private static final Logger LOGGER = LogManager.getLogger(BootstrappedTransformCommand.class);
 
-	private static final String CORE_MODEL_UVL = "UVL";
-
-	@SuppressWarnings("unused")
 	private static String toStringList(final Iterable<String> fileExtensions) {
 		StringBuilder builder = new StringBuilder();
 		builder.append("{ ");
@@ -46,37 +42,27 @@ public class BootstrappedTransformCommand implements Callable<Integer> {
 		return builder.toString();
 	}
 
-	@Parameters(index = "0", description = "The source path to the variability artifact to transform. Folders are not supported.")
+	@Parameters(index = "0", description = "The source path to the variability artifact to transform. If the path is a folder, each variability artifact of the source type is transformed.")
 	private Path sourcePath;
 
-	@Parameters(index = "1", description = "The output path to which the variability artifact is transformed.")
+	@Parameters(index = "1", description = "The output path to which the variability artifact is transformed. For an existing folder, the name of the source file is used. If the source is given as a folder, this parameter must be a folder too.")
 	private Path targetPath;
 	
 	@Option(names = {
 			"--from-uvl"}, description = "If given, UVL will be set as the source type, i.e., the model will be transformed from UVL into the plugin's target type.")
 	private boolean fromUvl = false;
 
-	private IDeserializer bootstrappedDeserializer;
-	private ISerializer bootstrappedSerializer;
-	private final IModelTransformer bootstrappedTransformer;
-	
-	private final UVL uvlFacility = new UVL();
+	private final TransformationModel.Language<?> language;
 
-	public BootstrappedTransformCommand(IDeserializer bDeserializer, ISerializer bSerializer,
-			IModelTransformer bTransformer) {
-		this.bootstrappedDeserializer = bDeserializer;
-		this.bootstrappedSerializer = bSerializer;
-		this.bootstrappedTransformer = bTransformer;
+	private final UVLDeserializer uvlDeserializer = new UVLDeserializer();
+
+	public <T> BootstrappedTransformCommand(IDeserializer<T> bDeserializer, ISerializer<T> bSerializer,
+			IModelTransformer<T> bTransformer) {
+		this.language = new TransformationModel.Language<>(bDeserializer, bSerializer, bTransformer);
 	}
 
 	@Override
 	public Integer call() throws Exception {
-		// Replace deserializer/serializer based on fromUvl
-		if (fromUvl) {
-			bootstrappedDeserializer = uvlFacility.getDeserializer();
-		} else {
-			bootstrappedSerializer = uvlFacility.getSerializer();
-		}
 		// Run transformations
 		LOGGER.debug("Starting transformation of variability artifacts...");
 		try {
@@ -98,10 +84,10 @@ public class BootstrappedTransformCommand implements Callable<Integer> {
 		} catch (IOException e) {
 			return Long.MAX_VALUE;
 		}}).thenComparing(Comparator.comparing(Path::toString)));
-		int counter = 0;
-		LOGGER.debug(String.format("Collect files of type %s...", toStringList(bootstrappedDeserializer.fileExtensions())));
-		for (Object elem : bootstrappedDeserializer.fileExtensions()) {
-			String extension = (String) elem;
+		Files.createDirectories(targetPath);
+		IDeserializer<?> deserializer = fromUvl ? uvlDeserializer : language.deserializer();
+		LOGGER.debug(String.format("Collect files of type %s...", toStringList(deserializer.fileExtensions())));
+		for (String extension : deserializer.fileExtensions()) {
 			Set<Path> filesFound = TraVarTFileUtils.getPathSet(sourcePath, extension);
 			files.addAll(filesFound);
 			LOGGER.debug(String.format("%d files with extension %s found...", filesFound.size(), extension));
@@ -118,17 +104,14 @@ public class BootstrappedTransformCommand implements Callable<Integer> {
 	}
 
 	private Integer transformSingleFile(final Path file) throws IOException, NotSupportedVariabilityTypeException {
-		Object deserializedModel = bootstrappedDeserializer.deserializeFromFile(sourcePath);
-		
-		Object transformedModel = null;
-		if (fromUvl) {
-			transformedModel = bootstrappedTransformer.transform((FeatureModel) deserializedModel);
-		} else {
-			transformedModel = bootstrappedTransformer.transform(deserializedModel);
-		}
-	
-		bootstrappedSerializer.serializeToFile(transformedModel, sourcePath);
-		
+		TransformationModel model = fromUvl
+				? new TransformationModel.UvlModel(uvlDeserializer.deserializeFromFile(file))
+				: language.read(file);
+		TransformationModel result = model.transform(language, file.getFileName().toString(), STRATEGY.ONE_WAY, false);
+		Path resultFile = Files.isDirectory(targetPath)
+				? targetPath.resolve(file.getFileName() + result.fileExtension())
+				: targetPath;
+		result.write(resultFile);
 		return 0;
 	}
 
